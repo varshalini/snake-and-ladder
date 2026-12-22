@@ -1,0 +1,130 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>NOAH: 3D Snake and Ladder</title>
+<link href="https://fonts.googleapis.com/css2?family=Bungee&family=Nunito:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}body{overflow:hidden;background:#14103a;color:#fff;font:600 15px Nunito,system-ui,sans-serif}
+canvas{display:block}h1,h2{font-family:Bungee,Impact,sans-serif;font-weight:400;color:#ffd23f;text-shadow:0 0 18px #ff5e7e}h1{font-size:64px}
+.p{position:fixed;background:#1d174fdd;backdrop-filter:blur(8px);border:1px solid #fff3;border-radius:18px;padding:14px}
+#ui{left:50%;top:50%;transform:translate(-50%,-50%);width:min(380px,92vw);max-height:90vh;overflow:auto;text-align:center}
+button,input,select{font:800 15px Nunito,sans-serif;border-radius:12px;border:0;padding:10px;margin:4px}
+button{background:linear-gradient(135deg,#ff5e7e,#8b5cf6);color:#fff;cursor:pointer;min-height:42px}button:hover{filter:brightness(1.2)}button:disabled{opacity:.4}
+#ui>button{display:block;width:100%;margin:7px 0}
+#hud{left:8px;top:8px;font-size:13px;padding:10px}#bar{position:fixed;right:8px;top:8px}
+#roll{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);font-size:22px;padding:14px 36px;box-shadow:0 0 22px #ffd23f}
+#msg{position:fixed;bottom:100px;width:100%;text-align:center;font:22px Bungee,sans-serif;text-shadow:0 2px 6px #000;pointer-events:none}
+[hidden]{display:none!important}label{display:block;margin:6px}p{margin:6px}
+</style></head><body>
+<div id="hud" class="p" hidden></div><div id="bar" hidden><button onclick="pause()">Pause</button><button onclick="camNext()">Camera</button></div>
+<div id="msg"></div><button id="roll" onclick="roll()" hidden>🎲 Roll dice</button><div id="ui" class="p"><h1>NOAH</h1><p>Loading the board…</p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.THREE){$('ui').innerHTML='<h2>Cannot load 3D</h2><p>Connect to the internet and reload.</p>';throw Error('three.js missing')}
+// ===== CONFIG (edit jumps, themes and prices here) =====
+const LADDERS={4:25,13:46,33:49,42:63,50:69,62:81,74:92},SNAKES={27:5,40:3,43:18,54:31,66:45,89:53,95:77,99:41};
+// name, price, two tile colours, background, snake, ladder
+const THEMES=[['Classic',0,'#ffd23f','#ff6b6b','#14103a',0x2bb673,0xb5772e],['Jungle',100,'#9bd66b','#2e8b57','#0d2b1d',0xd9480f,0x8d5a2b],['Space',150,'#6c7bd9','#2b2d72','#03020f',0xff4fd8,0xc9d1e0],['Underwater',150,'#7ee8e0','#2196b8','#042f4b',0xff8c42,0xf4d58d],['Magical Kingdom',200,'#f7c6ff','#9b6ade','#2a1248',0x20c997,0xffd700],['Neon Cyber',250,'#00f5d4','#f15bb5','#080014',0xfee440,0x00bbf9],['Candy Land',250,'#fff0a8','#ff9ecb','#5b2350',0x70d6ff,0xff70a6],['Desert',200,'#f6d79a','#d88c4a','#4a2410',0x6a994e,0x7f4f24]];
+const COL=['#e63946','#2979ff','#22c55e','#facc15'];
+// ===== SAVE =====
+let S={name:'Player 1',icon:'🦁',color:COL[0],coins:0,xp:0,games:0,wins:0,streak:0,best:0,theme:0,owned:[0],board:{},day:'',run:0,m:{},music:.3,sfx:.7,mute:false,six:true,exact:true,speed:1,turn:0,quality:2,spin:false,match:null};
+try{Object.assign(S,JSON.parse(localStorage.getItem('noah')))}catch(e){}
+const save=()=>{try{localStorage.setItem('noah',JSON.stringify(S))}catch(e){}};
+const today=()=>new Date().toDateString();
+function missions(){if(S.m.d!==today())S.m={d:today(),win:0,roll:0,climb:0,snake:0,done:[]};return S.m}
+// ===== SOUND =====
+let ac;function tone(f,d=.15,type='sine',v=S.sfx,to=f,delay=0){if(S.mute||!v)return;ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume();const t=ac.currentTime+delay,o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);g.gain.setValueAtTime(v*.25,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+d)}
+let beat=0;setInterval(()=>{if(ac&&!paused)tone([262,330,392,523,440,392,330,294][beat++%8]*(G?1:.5),.4,'triangle',S.music*.4)},420);
+addEventListener('click',e=>{if(e.target.tagName==='BUTTON'){tone(660,.06);e.target.blur()}});
+// ===== THREE =====
+const R=new THREE.WebGLRenderer({antialias:true});document.body.prepend(R.domElement);R.shadowMap.enabled=true;
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(45,1,.1,200);
+scene.add(new THREE.HemisphereLight(0xffffff,0x443366,.75));const sun=new THREE.DirectionalLight(0xffffff,.65);sun.position.set(4,12,6);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-8,right:8,top:8,bottom:-8});scene.add(sun);
+function resize(){R.setPixelRatio(Math.min(devicePixelRatio,S.quality));R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}addEventListener('resize',resize);resize();
+const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.5});
+function mesh(g,m,parent,x=0,y=0,z=0){const o=new THREE.Mesh(g,m.isMaterial||Array.isArray(m)?m:mat(m));o.position.set(x,y,z);o.castShadow=true;parent.add(o);return o}
+const pos=n=>{if(!n)return new THREE.Vector3(-5.8,.05,4.5);const i=n-1,r=Math.floor(i/10),c=r%2?9-i%10:i%10;return new THREE.Vector3(c-4.5,.05,4.5-r)};
+// ===== BOARD, SNAKES, LADDERS =====
+let board=new THREE.Group(),curves={};
+function build(){board.traverse(o=>{if(o.geometry)o.geometry.dispose();[].concat(o.material||[]).forEach(m=>{m.map&&m.map.dispose();m.dispose()})});scene.remove(board);board=new THREE.Group();scene.add(board);curves={};
+const T=THEMES[S.theme];scene.background=new THREE.Color(T[4]);
+const c=document.createElement('canvas');c.width=c.height=1000;const x=c.getContext('2d');
+for(let n=1;n<=100;n++){const p=pos(n),px=(p.x+4.5)*100,py=(p.z+4.5)*100,row=Math.floor((n-1)/10);x.fillStyle=n%2?T[2]:T[3];x.fillRect(px,py,100,100);x.fillStyle=`rgba(255,255,255,${(row%3)*.08})`;x.fillRect(px,py,100,100);x.strokeStyle='#fff8';x.lineWidth=3;x.strokeRect(px,py,100,100);x.font='800 28px sans-serif';x.lineWidth=5;x.strokeStyle='#000a';x.strokeText(n,px+8,py+30);x.fillStyle='#fff';x.fillText(n,px+8,py+30)}
+const top=new THREE.Mesh(new THREE.PlaneGeometry(10,10),new THREE.MeshStandardMaterial({map:new THREE.CanvasTexture(c)}));top.rotation.x=-Math.PI/2;top.receiveShadow=true;board.add(top);
+mesh(new THREE.BoxGeometry(10.6,.5,10.6),T[6],board,0,-.27,0);
+for(const[a,b]of Object.entries(LADDERS)){const A=pos(+a),B=pos(b),d=B.clone().sub(A),side=new THREE.Vector3(-d.z,0,d.x).normalize().multiplyScalar(.22),m=mat(T[6]);A.y=B.y=.18;
+const rod=(p,q)=>{const v=q.clone().sub(p),o=mesh(new THREE.CylinderGeometry(.055,.055,v.length(),8),m,board);o.position.copy(p).addScaledVector(v,.5);o.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),v.normalize())};
+rod(A.clone().add(side),B.clone().add(side));rod(A.clone().sub(side),B.clone().sub(side));const k=Math.ceil(d.length()*2.5);for(let i=1;i<k;i++){const p=A.clone().lerp(B,i/k);rod(p.clone().add(side),p.clone().sub(side))}}
+Object.entries(SNAKES).forEach(([a,b],i)=>{const A=pos(+a),B=pos(b),d=B.clone().sub(A),side=new THREE.Vector3(-d.z,0,d.x).normalize(),pts=[];
+for(let k=0;k<=8;k++){const p=A.clone().lerp(B,k/8).addScaledVector(side,Math.sin(k*Math.PI/2)*.35);p.y=.35;pts.push(p)}
+const cv=new THREE.CatmullRomCurve3(pts);curves[a]=cv;const m=mat(new THREE.Color(T[5]).offsetHSL(i*.11,0,0));
+mesh(new THREE.TubeGeometry(cv,64,.14,8),m,board);mesh(new THREE.SphereGeometry(.14,8,8),m,board).position.copy(pts[8]);
+const h=new THREE.Group();h.position.copy(pts[0]);h.lookAt(pts[0].clone().multiplyScalar(2).sub(pts[1]));board.add(h);mesh(new THREE.SphereGeometry(.27,16,12),m,h).scale.set(1,.75,1.3);
+for(const s of[-1,1]){mesh(new THREE.SphereGeometry(.08,8,8),0xffffff,h,s*.13,.17,.18);mesh(new THREE.SphereGeometry(.04,8,8),0x000000,h,s*.13,.19,.25);mesh(new THREE.BoxGeometry(.03,.02,.2),0xff1744,h,s*.04,-.02,.45).rotation.y=s*.4}
+h.name='head'})}
+// ===== DICE =====
+const faces=[1,6,2,5,3,4].map(v=>{const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');x.fillStyle='#fffaf0';x.fillRect(0,0,128,128);x.fillStyle=v===1?'#e63946':'#1d174f';
+const P={1:[4],2:[0,8],3:[0,4,8],4:[0,2,6,8],5:[0,2,4,6,8],6:[0,2,3,5,6,8]};P[v].forEach(i=>{x.beginPath();x.arc(30+(i%3)*34,30+Math.floor(i/3)*34,13,0,7);x.fill()});return new THREE.MeshStandardMaterial({map:new THREE.CanvasTexture(c),emissive:0x000000})});
+const dice=mesh(new THREE.BoxGeometry(.9,.9,.9),faces,scene,6,.5,0);
+const ROT=[0,[0,0,Math.PI/2],[0,0,0],[-Math.PI/2,0,0],[Math.PI/2,0,0],[Math.PI,0,0],[0,0,-Math.PI/2]];
+// ===== ANIMATION =====
+let tweens=[],paused=false,G=null,view=0,clock=new THREE.Clock(),orbit=0,bits=[];
+const tween=(sec,f)=>new Promise(done=>tweens.push({t:0,sec,f,done}));
+async function hop(t,to,sec=.22,h=.6){const from=t.position.clone();await tween(sec,k=>{t.position.lerpVectors(from,to,k);t.position.y+=Math.sin(k*Math.PI)*h})}
+function spot(i){const p=G.players[i],same=G.players.filter(q=>q.n===p.n),k=same.indexOf(p),v=pos(p.n);if(same.length>1){v.x+=(k%2-.5)*.4;v.z+=(Math.floor(k/2)-.5)*.4}return v}
+const settle=()=>G.players.forEach((p,i)=>p.mesh.position.copy(spot(i)));
+function token(c){const g=new THREE.Group();mesh(new THREE.ConeGeometry(.23,.55,16),c,g,0,.28,0);mesh(new THREE.SphereGeometry(.16,16,12),c,g,0,.62,0);scene.add(g);return g}
+function party(){for(let i=0;i<(S.quality>1?300:100);i++){const o=mesh(new THREE.BoxGeometry(.1,.1,.02),new THREE.MeshBasicMaterial({color:new THREE.Color().setHSL(Math.random(),1,.6)}),scene,0,3,0);o.v=new THREE.Vector3(Math.random()*6-3,Math.random()*7,Math.random()*6-3);o.life=3;bits.push(o)}}
+// ===== GAME FLOW =====
+const say=t=>$('msg').textContent=t;
+function clear(){tweens=[];G&&G.players.forEach(p=>scene.remove(p.mesh));G=null;paused=false;say('');['hud','bar','roll'].forEach(i=>$(i).hidden=true)}
+function start(players,mode,old){clear();G=old||{players,mode,t:0,turns:0,sec:0,round:1,d:0,snakes:0,ladders:0};G.players.forEach(p=>p.mesh=token(p.c));settle();build();$('ui').hidden=true;$('hud').hidden=$('bar').hidden=false;next()}
+function hud(){$('hud').innerHTML=G.players.map((p,i)=>`<div style="color:${p.c}">${i===G.t?'▶ ':''}${p.icon} ${p.n_}: ${p.n}${G.mode==='cup'?' ('+p.pts+' pts)':''}</div>`).join('')+`Dice ${G.d||'-'}, turn ${G.turns}<br>🐍 ${G.snakes} 🪜 ${G.ladders}<br>⏱ ${G.sec|0}s${G.mode==='cup'?', round '+G.round+'/3':''}`}
+function next(){const p=G.players[G.t];G.busy=false;G.left=S.turn;hud();S.match={...G,players:G.players.map(({mesh,...q})=>q)};save();
+$('roll').hidden=false;$('roll').disabled=p.ai;$('roll').textContent=p.ai?p.n_+' is thinking…':'🎲 Roll, '+p.n_;if(p.ai){const g=G;tween(.9/S.speed,()=>{}).then(()=>g===G&&roll(true))}}
+async function roll(auto){const g=G;if(!g||g.busy||paused)return;const i=g.t,p=g.players[i];if(p.ai&&!auto)return;g.busy=true;$('roll').disabled=true;say('');
+const d=1+Math.random()*6|0;tone(200,.5,'square',S.sfx,700);faces.forEach(f=>f.emissive.set(0x665500));const e=ROT[d];
+await tween(.9/S.speed,k=>{const s=(1-k)*12;dice.rotation.set(e[0]+s,e[1]+s,e[2]+s*.5);dice.position.y=.5+Math.abs(Math.sin(k*Math.PI*3))*(1-k)*2});
+faces.forEach(f=>f.emissive.set(0));tone(120,.15);g.d=d;g.turns++;const m=missions();if(!p.ai)m.roll++;
+if(S.exact&&p.n+d>100)say(`Need exactly ${100-p.n} to finish`);else{const end=Math.min(100,p.n+d);while(p.n<end){p.n++;tone(300+p.n*4,.08);await hop(p.mesh,pos(p.n),.22/S.speed)}
+if(SNAKES[p.n]){say('Oh no! You got bitten! 🐍');tone(600,1,'sawtooth',S.sfx,80);const cv=curves[p.n];p.n=SNAKES[p.n];g.snakes++;if(!p.ai)m.snake++;await tween(1.3/S.speed,k=>p.mesh.position.copy(cv.getPoint(k)))}
+else if(LADDERS[p.n]){say('Amazing! You climbed a ladder! 🪜');[392,494,587,784].forEach((f,j)=>tone(f,.2,'square',S.sfx,f,j*.18));p.n=LADDERS[p.n];g.ladders++;if(!p.ai)m.climb++;await hop(p.mesh,pos(p.n),1/S.speed,1)}}
+settle();if(p.n===100)return win(p);if(d===6&&S.six)say('Six! Roll again');else g.t=(i+1)%g.players.length;next()}
+function win(p){party();[523,659,784,1047].forEach((f,j)=>tone(f,.4,'triangle',S.sfx,f,j*.15));$('roll').hidden=true;
+if(G.mode==='cup'){[...G.players].sort((a,b)=>b.n-a.n).forEach((q,i)=>q.pts+=[5,3,2,1][i]);if(G.round<3){say(p.n_+' wins round '+G.round);const g=G;return tween(3,()=>{}).then(()=>{if(g!==G)return;G.round++;G.players.forEach(q=>q.n=0);G.t=0;settle();next()})}p=[...G.players].sort((a,b)=>b.pts-a.pts)[0]}
+S.board[p.n_]=(S.board[p.n_]||0)+1;const me=G.players[0],m=missions(),solo=G.players.slice(1).every(q=>q.ai);let coins=20;
+if(solo){S.games++;if(p===me){S.wins++;S.streak++;S.best=Math.max(S.best,S.streak);m.win++;coins+=40+S.streak*10;S.xp+=100}else{S.streak=0;S.xp+=30;tone(300,.8,'sawtooth',S.sfx,90,.8)}}
+for(const[k,need,label]of[['win',1,'Win a match'],['roll',20,'Roll 20 times'],['climb',5,'Climb 5 ladders'],['snake',3,'Survive 3 snakes']])if(m[k]>=need&&!m.done.includes(label)){m.done.push(label);coins+=50}
+S.coins+=coins;S.match=null;save();const rank=[...G.players].sort((a,b)=>G.mode==='cup'?b.pts-a.pts:b.n-a.n),g=G;
+show(`<h2>${p.icon} ${p.n_} wins!</h2><p style="font-size:50px;color:${p.c}">♟</p>${rank.map((q,i)=>`<p>${i+1}. ${q.n_}: square ${q.n}</p>`).join('')}<p>${g.turns} turns, ${g.sec|0}s, ${g.ladders} ladders, ${g.snakes} snakes<br>+${coins} coins</p>`,[['Play again',()=>start(g.players.map(q=>({...q,n:0,pts:0})),g.mode)],['View board',()=>{$('ui').hidden=true}],['Main menu',menu]])}
+// ===== MENUS =====
+function show(html,buttons=[]){const u=$('ui');u.hidden=false;u.innerHTML=html;buttons.forEach(([t,f])=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;u.append(b)})}
+const back=[['Back',()=>menu()]];
+function menu(){clear();build();show('<h1>NOAH</h1><p>Roll the dice. Climb to glory!</p><p>🪙 '+S.coins+'</p>',[...(S.match?[['Continue match',()=>start(null,0,JSON.parse(JSON.stringify(S.match)))]]:[]),['Quick play',()=>quick()],['Play with computer',()=>setup('ai')],['Local multiplayer',()=>setup('local')],['Tournament (3 rounds)',()=>setup('cup')],['Themes',themes],['Profile and missions',profile],['Daily reward',daily],['Leaderboard',leaders],['Settings',()=>settings()],['About NOAH',about]])}
+const mk=(name,i,ai)=>({n_:name.replace(/[<>&"]/g,''),c:i?COL[i]:S.color,icon:i?(ai?'🤖':['🐯','🐼','🦊'][i-1]):S.icon,ai,n:0,pts:0});
+const quick=()=>{const k=2+Math.random()*3|0;start([...Array(k)].map((_,i)=>mk(i?'Bot '+i:S.name,i,i>0)),'quick')};
+function setup(mode){const ai=mode!=='local';show(`<h2>${ai?'Challenge':'Players'}</h2><label>Total players <select id="k"><option>2</option><option>3</option><option>4</option></select></label>`+COL.map((c,i)=>`<div><input id="n${i}" maxlength="12" value="${i?(ai?'Bot '+i:'Player '+(i+1)):S.name.replace(/"/g,'')}"><input type="color" id="c${i}" value="${i?c:S.color}"></div>`).join(''),[['Start match',()=>start([...Array(+$('k').value)].map((_,i)=>({...mk($('n'+i).value||'Player',i,ai&&i>0),c:$('c'+i).value})),mode)],...back])}
+function themes(){show(`<h2>Themes</h2><p>🪙 ${S.coins}</p>`,[...THEMES.map((t,i)=>[t[0]+(S.theme===i?' ✓':S.owned.includes(i)?'':' 🔒 '+t[1]),()=>{if(!S.owned.includes(i)){if(S.coins<t[1])return say('Not enough coins');S.coins-=t[1];S.owned.push(i)}S.theme=i;save();build();themes()}]),...back])}
+function profile(){const m=missions(),a=[['First victory',S.wins>0],['Winning streak (3)',S.best>=3],['Champion (10 wins)',S.wins>=10],['Ladder master',m.climb>=10],['Snake survivor',m.snake>=5],['Dice master',m.roll>=50]];
+show(`<h2>Profile</h2><label>Name <input id="pn" maxlength="12"></label><label>Avatar <input id="pi" maxlength="2" size="3" value="${S.icon}"></label><p>Level ${1+(S.xp/300|0)}, ${S.xp} XP, ${S.coins} coins<br>${S.games} matches, ${S.wins} won, ${S.games-S.wins} lost (${S.games?Math.round(S.wins/S.games*100):0}%)<br>Best streak ${S.best}</p><h2>Today</h2><p>Win ${m.win}/1, rolls ${m.roll}/20<br>Ladders ${m.climb}/5, snakes ${m.snake}/3</p><h2>Badges</h2>${a.map(x=>`<p>${x[1]?'🏆':'🔒'} ${x[0]}</p>`).join('')}`,[['Save profile',()=>{S.name=$('pn').value.replace(/[<>&"]/g,'')||S.name;S.icon=$('pi').value.replace(/[<>&"]/g,'')||S.icon;save();menu()}],...back]);$('pn').value=S.name}
+function daily(){const got=S.day===today(),y=new Date();y.setDate(y.getDate()-1);show(`<h2>Daily reward</h2><p>${got?'Collected. Come back tomorrow.':'Your bonus is ready.'}</p><p>Streak: ${S.run} days</p>`,[...(got?[]:[['Collect',()=>{S.run=S.day===y.toDateString()?S.run+1:1;const c=20+(Math.random()*40|0)+Math.min(S.run,7)*10+(S.run%7?0:100);S.coins+=c;S.day=today();save();daily();say('+'+c+' coins!')}]]),...back])}
+function leaders(){show('<h2>Leaderboard</h2>'+(Object.entries(S.board).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([n,w],i)=>`<p>${i+1}. ${n}: ${w} wins</p>`).join('')||'<p>Finish a match to appear here.</p>')+`<p>You: ${S.best} best streak, ${S.games} matches, ${S.xp} XP</p>`,back)}
+function settings(ret=menu){const range=(k,t)=>`<label>${t} <input type="range" min="0" max="1" step=".1" value="${S[k]}" onchange="set('${k}',+this.value)"></label>`,sel=(k,t,o)=>`<label>${t} <select onchange="set('${k}',JSON.parse(this.value))">${o.map(([v,n])=>`<option value="${v}" ${S[k]===v?'selected':''}>${n}</option>`).join('')}</select></label>`,yn=[[true,'On'],[false,'Off']];
+show('<h2>Settings</h2>'+range('music','Music')+range('sfx','Effects')+sel('mute','Mute',yn)+sel('six','Extra turn on 6',yn)+sel('exact','Exact roll to win',yn)+sel('speed','Game speed',[[.7,'Relaxed'],[1,'Normal'],[2,'Fast']])+sel('turn','Turn timer',[[0,'Off'],[10,'10 s'],[20,'20 s']])+sel('quality','Graphics',[[1,'Low'],[2,'High']])+sel('spin','Rotate board',yn),[['Fullscreen',()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.()],['Change camera',camNext],['Done',ret]])}
+window.set=(k,v)=>{S[k]=v;save();resize()};
+function about(){show('<h2>About NOAH</h2><p>Reach square 100 first. Ladders lift you, snakes slide you down.</p><p>Space or Enter rolls, P or Esc pauses, M mutes.</p>',back)}
+function pause(){if(!G)return;if(G.players.some(p=>p.n===100))return menu();paused=true;show('<h2>Paused</h2>',[['Resume',resume],['Restart',()=>start(G.players.map(({mesh,...p})=>({...p,n:0,pts:0})),G.mode)],['Sound and settings',function s(){settings(()=>{paused=false;pause()})}],['Main menu',menu]])}
+function resume(){paused=false;$('ui').hidden=true}
+function camNext(){view=(view+1)%4;say(['Isometric','Top','Cinematic','Close-up'][view]+' view')}
+addEventListener('keydown',e=>{if(e.target.matches('input,select')||(!$('ui').hidden&&e.target.matches('button')))return;const k=e.key.toLowerCase();if(k===' '||k==='enter'){e.preventDefault();roll()}if(k==='p'||k==='escape')paused?resume():pause();if(k==='m'){S.mute=!S.mute;save();say(S.mute?'Muted':'Sound on')}});
+// ===== MAIN LOOP =====
+function loop(){requestAnimationFrame(loop);const dt=Math.min(clock.getDelta(),.05);
+if(!paused){tweens.slice().forEach(w=>{w.t+=dt;const k=Math.min(1,w.t/w.sec);w.f(k);if(k===1&&tweens.includes(w)){tweens.splice(tweens.indexOf(w),1);w.done()}});
+if(G&&!G.players.some(p=>p.n===100)){G.sec+=dt;if((G.sec|0)!==((G.sec-dt)|0))hud();if(S.turn&&!G.busy&&!G.players[G.t].ai){G.left-=dt;if(G.left<=0)roll()}}
+bits=bits.filter(o=>{o.v.y-=6*dt;o.position.addScaledVector(o.v,dt);o.rotation.x+=8*dt;if((o.life-=dt)>0)return true;scene.remove(o);o.geometry.dispose();o.material.dispose()})}
+board.children.forEach(o=>{if(o.name==='head')o.scale.setScalar(1+Math.sin(clock.elapsedTime*3+o.position.x)*.08)});
+if(!G){dice.rotation.x+=dt;dice.rotation.y+=dt}
+orbit=!G||view===2||S.spin?orbit+dt*.12:0;const f=Math.max(1,1.05/cam.aspect),a=orbit,look=new THREE.Vector3(0,0,.5);let [h,r]=[[13,11],[19,.1],[8,13],[6,5]][view];
+if(view===3&&G){look.copy(G.players[G.t].mesh.position)}else{h*=f;r*=f}
+cam.position.lerp(new THREE.Vector3(look.x+Math.sin(a)*r,h,look.z+Math.cos(a)*r),.06);cam.lookAt(look);
+dice.position.x=cam.aspect<1?0:6.2;dice.position.z=cam.aspect<1?6.2:2;R.render(scene,cam)}
+menu();loop();
+</script></body></html>
